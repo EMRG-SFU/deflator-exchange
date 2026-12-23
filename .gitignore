@@ -1,0 +1,17 @@
+# Python bytecode, caches, and builds
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Environments
+.venv/
+venv/
+
+# Data: the raw downloads and the built tables are never committed.
+# Callers keep the downloads in their own data folders (or FRDR deposits).
+data/
+*.csv
+!tests/fixtures/*.csv

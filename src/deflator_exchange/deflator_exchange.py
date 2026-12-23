@@ -1,12 +1,15 @@
 """
 Currency deflator and exchange rate table builder.
 
-Converts the raw GDP deflator and exchange rate downloads in
-``data/extracted/currency/`` into the two reference tables that back
-``CIMS.unit_conversion.CurrencyConverter``:
+Converts the raw GDP deflator and exchange rate downloads in a raw folder
+(by default ``data/extracted/currency/``, the CIMS layout) into two reference
+tables, written to an output folder (by default ``data/processed/currency/``):
 
-    data/processed/currency/currency-deflator.csv   Context = ISO currency code
-    data/processed/currency/currency-exchange.csv   Context = <TARGET>_per_<SOURCE>
+    currency-deflator.csv   Context = ISO currency code
+    currency-exchange.csv   Context = <TARGET>_per_<SOURCE>
+
+CIMS (``CIMS.unit_conversion.CurrencyConverter``) and the technology database
+both read them.
 
 Both use the ``Context, Year, Value`` contract that ``unit_conversion._load_table``
 expects, plus a ``Source`` column the loader ignores.
@@ -100,24 +103,30 @@ complete year of exchange rates still fails, by design.
 
 Usage
 -----
-    python -m CIMS.data_processing.source.deflator_exchange.deflator_exchange
+    deflator-exchange --raw-dir data/extracted/currency --out-dir data/processed/currency
+    python -m deflator_exchange --raw-dir RAW --out-dir OUT
+
+From Python, pass ``raw_dir`` to ``build_deflator_table`` and
+``build_exchange_table``, and write with ``write_table``.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 from pathlib import Path
 
 import pandas as pd
 
-from CIMS.data_processing.common import paths
-
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-RAW_DIR = paths.EXTRACTED / 'currency'
-OUT_DIR = paths.PROCESSED / 'currency'
+# Default folders: the CIMS data layout, relative to the working folder. The
+# builders take raw_dir and the command line takes --raw-dir and --out-dir, so
+# each caller passes its own folders.
+RAW_DIR = Path('data/extracted/currency')
+OUT_DIR = Path('data/processed/currency')
 
 WORLD_BANK_FILE = RAW_DIR / 'world-bank_2026_gdp-deflator.csv'
 ECB_FILE = RAW_DIR / 'ecb_2026_gdp-deflator.csv'
@@ -372,8 +381,8 @@ def build_deflator_table(start_year: int | None = START_YEAR,
                          forecast: bool | None = None) -> pd.DataFrame:
     """Assemble the full deflator table, one row per (currency, year).
 
-    raw_dir: read the raw files from there instead of RAW_DIR (the technology
-    database keeps them in its own deposit, data/extracted/technology-database/currency/).
+    raw_dir: read the raw files from there instead of RAW_DIR (each caller keeps
+    the downloads in its own data folder or FRDR deposit).
     forecast: extend past the last historical year with the OECD deflator path.
     True requires the OECD file, False skips it, None (default) extends only if
     the file is present, so a deposit without it still builds history alone.
@@ -639,8 +648,21 @@ def build_exchange_table(start_year: int | None = START_YEAR,
 def _write(table: pd.DataFrame, path: Path, fmt: str) -> None:
     out = table.copy()
     out['Value'] = out['Value'].map(lambda v: format(v, fmt))
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(path, index=False, lineterminator='\n')
+
+
+def write_table(table: pd.DataFrame, path: Path, kind: str) -> None:
+    """Write a deflator or exchange table with the standard rounding.
+
+    kind: 'deflator' (DEFLATOR_DECIMALS decimals) or 'exchange'
+    (EXCHANGE_SIG_DIGITS significant digits).
+    """
+    fmts = {'deflator': f'.{DEFLATOR_DECIMALS}f', 'exchange': f'.{EXCHANGE_SIG_DIGITS}g'}
+    if kind not in fmts:
+        raise ValueError(f"kind must be 'deflator' or 'exchange', not {kind!r}")
+    _write(table, path, fmts[kind])
 
 
 def _summarise(name: str, table: pd.DataFrame) -> None:
@@ -656,16 +678,27 @@ def _summarise(name: str, table: pd.DataFrame) -> None:
         print(f'  {count} context(s): {lo}-{hi} ({n} years)')
 
 
-def main() -> None:
-    deflator = build_deflator_table(forecast=True)
-    exchange = build_exchange_table()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog='deflator-exchange',
+        description='Build the GDP deflator and exchange rate tables from the raw downloads.')
+    parser.add_argument('--raw-dir', type=Path, default=RAW_DIR,
+                        help=f'folder holding the raw downloads (default: {RAW_DIR.as_posix()})')
+    parser.add_argument('--out-dir', type=Path, default=OUT_DIR,
+                        help=f'folder to write the two tables to (default: {OUT_DIR.as_posix()})')
+    args = parser.parse_args(argv)
 
-    _write(deflator, DEFLATOR_OUT, f'.{DEFLATOR_DECIMALS}f')
-    _write(exchange, EXCHANGE_OUT, f'.{EXCHANGE_SIG_DIGITS}g')
+    deflator = build_deflator_table(raw_dir=args.raw_dir, forecast=True)
+    exchange = build_exchange_table(raw_dir=args.raw_dir)
 
-    _summarise(DEFLATOR_OUT.name, deflator)
+    deflator_out = args.out_dir / DEFLATOR_OUT.name
+    exchange_out = args.out_dir / EXCHANGE_OUT.name
+    write_table(deflator, deflator_out, 'deflator')
+    write_table(exchange, exchange_out, 'exchange')
+
+    _summarise(deflator_out.name, deflator)
     print()
-    _summarise(EXCHANGE_OUT.name, exchange)
+    _summarise(exchange_out.name, exchange)
 
     # A currency whose exchange coverage is shorter than its deflator coverage
     # cannot be converted for the missing years; currency_table_coverage will

@@ -1,14 +1,52 @@
 # Currency deflator and exchange rate tables
 
-`processed/currency/currency-deflator.csv` and `processed/currency/currency-exchange.csv` back `CIMS.Model`'s optional
-currency conversion (`target_units` / `deflator_path` / `exchange_path`).
+Builds two reference tables for converting costs between currencies and
+dollar-years, the CIMS way: **deflate first, within the source currency, then
+exchange** at the target year.
 
-[`deflator_exchange.py`](deflator_exchange.py) in this directory builds them into
-**`data/processed/currency/`**, alongside every other generated
-output. They are therefore **not committed** — `data/.gitignore` excludes
-`processed/**/*.csv` — and neither are the raw downloads they derive from.
-A fresh clone has neither, so anything that reads these tables (see
-`scenarios/Reference.py`) needs the raw files staged and this script rerun first.
+- `currency-deflator.csv`: GDP deflators at market prices, by currency and year.
+- `currency-exchange.csv`: annual average exchange rates for every directed pair
+  of covered currencies.
+
+CIMS (EMRG-SFU/cims) and the technology database (brad-griffin/technology-database)
+both build their tables with this package, each from the raw downloads in its own
+data folder. Neither the raw downloads nor the tables are committed here.
+
+## Install and run
+
+```
+pip install "deflator-exchange @ git+https://github.com/EMRG-SFU/deflator-exchange@v0.1.0"
+
+deflator-exchange --raw-dir data/extracted/currency --out-dir data/processed/currency
+```
+
+`python -m deflator_exchange` works too. Both folders default to the CIMS layout
+shown above, relative to the working folder. From Python:
+
+```python
+from pathlib import Path
+import deflator_exchange as dx
+
+raw = Path("data/extracted/currency")
+dx.write_table(dx.build_deflator_table(raw_dir=raw), Path("out/currency-deflator.csv"), "deflator")
+dx.write_table(dx.build_exchange_table(raw_dir=raw), Path("out/currency-exchange.csv"), "exchange")
+```
+
+The raw folder must hold the six downloads listed under "Coverage and sources"
+below, under the file names in `deflator_exchange.py`.
+
+## Tests
+
+```
+pip install -e ".[dev]"
+pytest
+```
+
+The parity test rebuilds both tables and compares them byte for byte with tables
+built earlier. It runs only when `DEFLATOR_EXCHANGE_RAW_DIR` (the raw downloads) and
+`DEFLATOR_EXCHANGE_EXPECTED_DIR` (the expected tables) are set.
+
+## The tables
 
 Both files use the same three-column contract, plus a `Source` column that the
 loader ignores:
@@ -19,17 +57,13 @@ loader ignores:
 | `Year` | dollar-year | year the rate applies to |
 | `Value` | price index for that currency/year | units of target currency per one source currency |
 
-### Shared by the pipeline and the model
+### Use in CIMS
 
-The data pipeline converts currency with the same tables and the same
-`CurrencyConverter`, through `CIMS.data_processing.utils.currency`, so a value
-converted in the pipeline and one converted by `CIMS.Model` at read time agree
-exactly. Every model input the pipeline writes carries a `YYYY_CCC` unit
-(`2020_CAD`, `2025_CAD/GJ`), which is what CIMS needs to convert a row. The
-`currency_*` settings in `data/config/control.py` choose the year and
-currency assumed for bare `$` template units, and whether the pipeline writes
-values as tagged (CIMS converts) or converts them itself to a set output year and
-currency. Run this builder before the rest of the pipeline.
+CIMS's `CurrencyConverter` reads both tables, for the model's optional currency
+conversion and for the data pipeline (`CIMS.data_processing.utils.currency`), so a
+value converted in the pipeline and one converted by the model agree exactly. The
+`currency_*` settings in the CIMS control file choose the year and currency assumed
+for bare `$` units.
 
 ### Conversion order and why it matters
 
@@ -67,9 +101,8 @@ Exchange rates must be present in the direction being requested — `_exchange_f
 looks up the exact `<TARGET>_per_<SOURCE>` key and neither inverts nor chains rates —
 so all 42 directed pairs among the covered currencies are supplied.
 
-Coverage is checked at validation time by the `currency_table_coverage` check,
-which reports any (currency, dollar-year) pair in the model data that these tables
-cannot convert to the configured target.
+In CIMS, the `currency_table_coverage` check reports any (currency, dollar-year)
+pair in the model data that these tables cannot convert to the configured target.
 
 ## Coverage and sources
 
@@ -85,16 +118,10 @@ the pre-euro **NLG** and **DEM**. Deflators after 2025 are forecasts (see below)
 | Exchange | Monthly average rates, 2017 onward | Statistics Canada / Bank of Canada |
 | Exchange | Legacy monthly average noon rates, through 2016 | Bank of Canada (discontinued 2017-04-28) |
 
-Both tables are built from the raw downloads in `data/extracted/currency/`.
-Rerun the script to refresh or extend them; the year range follows whatever the raw
+Both tables are built from the raw downloads in the raw folder. Rerun the builder
+to refresh or extend them; the year range follows whatever the raw
 files support, so a longer export needs no code change. Per-row provenance is
 recorded in the `Source` column.
-
-Run it with:
-
-```
-python -m CIMS.data_processing.source.deflator_exchange.deflator_exchange
-```
 
 Three details are worth knowing when reading these tables:
 
